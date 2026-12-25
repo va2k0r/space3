@@ -8512,12 +8512,46 @@ vec3 cavern(vec3 q,float radius,float d,float ao,float lamp,float grainy,float v
     return mix(c,haze,.82*smoothstep(15.,80.,d));
 }
 
-// A shattered purple geode, yellow-green pitchblende or folded nickel.
+// Fractured quartz. Project local metres rather than repeating a motif
+// at each cell boundary. A cut exposes the same inclusion on both faces.
+vec3 quartzFace(vec3 rock,vec3 p,int rank,vec3 sight,float light,float px){
+    vec2 g=vec2(dot(p,vec3(1.,.51,.27)),dot(p,vec3(-.25,.84,1.)));
+    float pocket=.55*sin(g.x*3.1+sin(g.y*3.3))+.36*sin(g.y*5.4-g.x*2.7)+.21*cos(g.x*8.2+g.y*6.4);
+    vec2 q=g*vec2(4.3,5.9)+vec2(.31,-.27)*pocket;
+    vec2 base=floor(q),local=fract(q);
+    float best=9.,second=9.,seed=0.;
+    vec2 r=vec2(0.);
+    for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+        vec2 cell=vec2(x,y);
+        vec3 h=fract((base+cell).xyx*vec3(.1031,.1030,.0973));
+        h+=dot(h,h.yzx+33.33);
+        vec2 hash=fract((h.xx+h.yz)*h.zy);
+        vec2 delta=local-cell-.1-hash*.8;
+        float d=dot(delta,delta);
+        if(d<best){second=best;best=d;r=delta;seed=hash.x;}
+        else second=min(d,second);
+    }
+    float cut=second-best, rim=abs(r.x+.4*r.y);
+    float edge=1.-smoothstep(.007,.055+px*2.,cut);
+    float ridge=1.-smoothstep(.005,.028+px,rim);
+    float plane=step(0.,r.x+.4*r.y)*.32+step(.2*rim,r.y)*.19;
+    float value=.21+.38*seed+plane;
+    float sparkle=pow(max(0.,cos(seed*42.+plane*17.+dot(sight,vec3(2.,-3.,3.)))),28.);
+    vec3 quartz=mix(vec3(.18,.026,.41),vec3(.64,.36,1.),clamp(value+.14*pocket-.23,0.,1.));
+    quartz*=value*(.51+.40*min(light,1.4)+.09*float(rank));
+    quartz+=vec3(.58,.68,1.)*(.46*ridge+.47*sparkle+.25*edge)*value;
+    float hollow=pocket+seed*.39+.11*float(rank);
+    vec3 stone=rock*.31+vec3(.032,.015,.065);
+    vec3 agate=mix(stone,vec3(.58,.46,.74),.68*(1.-smoothstep(.0,.13,abs(hollow+.31))));
+    return mix(agate,quartz,smoothstep(-.31,-.07,hollow));
+}
+
+// Yellow-green pitchblende or folded metal.
 // The ridge runs across neighbouring blocks, the facets stay in local UV.
 vec3 seamFace(vec3 rock,vec3 p,vec2 st,int a,vec3 sight,float light,float px){
-    bool geode=a>=8 && a<=10;
+    if(a>=8 && a<=10)return quartzFace(rock,p,a-8,sight,light,px);
     bool ore=a<7;
-    int rank=ore?a/2:geode?a-8:a-11;
+    int rank=ore?a/2:a-11;
     float seam=dot(p,vec3(.46,.29,.37))+.14*sin(7.*st.x+2.6*st.y);
     float band=abs(fract(seam)-.5);
     vec2 k=st*vec2(4.,2.8)+vec2(.7*st.y,0.);
@@ -8526,12 +8560,11 @@ vec3 seamFace(vec3 rock,vec3 p,vec2 st,int a,vec3 sight,float light,float px){
     float diamond=max(abs(m.x)*1.12,abs(m.y)+abs(m.x)*.67);
     float bevel=abs(m.x*.86+m.y*.45);
     float spark=pow(abs(sin(seam*3.+sight.y*2.+sign(m.x)*sight.x)),12.);
-    float edge=geode?diamond:band+.14*diamond;
-    float width=(geode?.36:ore?.22:.18)+float(rank)*.048;
+    float edge=band+.14*diamond;
+    float width=(ore?.22:.18)+float(rank)*.048;
     float mask=1.-smoothstep(width-.018,width+.02+min(px,.1),edge);
     float highlight=1.-smoothstep(.007,.03+px,bevel);
-    vec3 tint=geode?mix(vec3(.32,.08,.72),vec3(.80,.58,1.),float(m.x>0.)*.6+highlight*.4):
-        ore?vec3(.65,.77,.84):vec3(.73,.96,.08);
+    vec3 tint=ore?vec3(.65,.77,.84):vec3(.73,.96,.08);
     vec3 gangue=rock*(ore?.74:.27)+vec3(.029,.023,.04);
     vec3 shard=tint*(.48+.38*light+.28*float(m.y>0.)+.12*float(rank))
                 +vec3(.64,.74,1.)*(.44*highlight+.32*spark);
