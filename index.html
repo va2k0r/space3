@@ -9811,20 +9811,17 @@ vec3 upland(vec3 p,float radius,float climate,vec3 sunward,float incident){
     if(climate==3.)pigment*=vec3(.68,1.08,1.51);
     if(climate==4.)pigment=mix(vec3(.124,.131,.168),vec3(.379,.336,.284),.63*a+.36*c);
     if(climate==5.)pigment=mix(pigment,vec3(.39,.455,.514),smoothstep(.34,.85,a+.32*c));
-    // Gravel beds and exposed ribs remain visible after the one-metre
-    // faces end. Their period is metric, even on a large primary.
+    // Only irregular grain at distance. Periodic radial strata on the
+    // tangent plane draw concentric rings around the observer.
     float flank=texture(grain,p.yxz*(.58/64.)+vec3(.31,.19,.53)*b/64.).r;
     float gravel=texture(grain,p.zyx*(2.12/64.)+.43*flank/64.).r;
-    float shelf=r-radius+.24*p.x+.13*p.y-.17*p.z+2.35*a+.46*c+.086*flank;
-    float cut=abs(fract(shelf*.39+.086*gravel)-.48);
-    float seam=1.-smoothstep(.013,.079+min(.3,fwidth(shelf)*.27),cut);
     float drift=smoothstep(.38,.69,.52*flank+.28*c+.29*gravel);
     if(climate==5.){
         vec3 shale=mix(vec3(.068,.086,.129),vec3(.21,.264,.312),drift);
         pigment=mix(shale,pigment,smoothstep(.235,.772,a+.33*c+.41*(flank-.5)));
     }
     pigment*=.38+.54*a+.45*c;
-    pigment*=.46+.50*flank+.28*gravel+.235*drift-.27*seam;
+    pigment*=.46+.50*flank+.28*gravel+.235*drift;
     pigment+=vec3(.083,.074,.061)*smoothstep(.754,.91,.62*gravel+.47*flank);
     float sky=smoothstep(-.21,.47,sunHeight);
     float direct=max(0.,sunHeight)*incident;
@@ -10439,19 +10436,8 @@ void main(){
         reflected+=flash;
         if(orbital>=1.){color=vec4(reflected,1.);return;}
     }
-    vec3 slope=vec3(0.);
-    if(horizon>0.){
-        slope=upland(point,surface.w,climate,toSun,insolation);
-        float reach=climate==0.?230.:(surface.w>700.?230.:118.);
-        float steps=(1.-reliefWeight)*(1.-smoothstep(.52*reach,reach,d));
-        // Keep metre steps legible without outlining every distant cube.
-        slope*=1.-steps*(.25*(1.-max(0.,dot(normal,up)))+.28*(1.-ao));
-        vec4 margins=vec4(uv.x,1.-uv.x,uv.y,1.-uv.y)+1.-freeEdge;
-        float lip=min(min(margins.x,margins.y),min(margins.z,margins.w));
-        float width=clamp(max(fwidth(uv.x),fwidth(uv.y)),.01,.35);
-        float edge=(1.-smoothstep(.0,.062+width*.62,lip))*.057/(.057+width);
-        slope+=vec3(.11,.093,.069)*steps*edge*insolation*max(0.,dot(radial,toSun));
-    }
+    // Keep individual edge highlights and face shading in the close material.
+    vec3 slope=horizon>0.?upland(point,surface.w,climate,toSun,insolation):vec3(0.);
     if(horizon>=1.){
         vec3 c=slope+flash;
         if(climate>0.){
