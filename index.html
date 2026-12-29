@@ -6415,6 +6415,8 @@ float rankOre=mod(floor(parcel.w/32.),4.);
 float damageRock=mod(floor(parcel.w/8.),4.);
 int sides=int(parcel.w)/128;
 int faceId=int(parcel.w)&7;
+// Grooves and wear follow the actual cut surface.
+vec3 rockEdge=rp-parcel.xyz;
 vec3 reach=.5-abs(rockEdge);
 if(faceId<2)reach.x+=1.;else if(faceId<4)reach.y+=1.;else reach.z+=1.;
 ivec3 mask=ivec3(rockEdge.x>=0.?1:2,rockEdge.y>=0.?4:8,rockEdge.z>=0.?16:32);
@@ -6587,7 +6589,7 @@ fractureHeight+=.013*exposedOre-.004*groove;
      ${Cx}
      vec3 molten=vec3(0.);
      if(geology>3.5)molten=lavaEmission(flake.g+.21*slab.a-.614,shard.g,fwidth(flake.g));
-`,Dx=`varying vec3 rockPosition,rockNormal,rockSight; varying float geology; flat varying vec4 parcel; varying vec3 rockEdge;
+`,Dx=`varying vec3 rockPosition,rockNormal,rockSight; varying float geology; flat varying vec4 parcel; varying vec3 cellEdge;
 `;function Fx(e,t){Object.assign(e.uniforms,Xc(t.getContext()).uniforms),e.vertexShader=Yf+e.vertexShader.replace("#include <project_vertex>",`#include <project_vertex>
    if(inJaws((modelMatrix*vec4(quarry.xyz,1.)).xyz))gl_Position=vec4(0.,0.,2.,1.);`)}var Ix=`
  attribute float deposit;
@@ -6602,7 +6604,7 @@ fractureHeight+=.013*exposedOre-.004*groove;
       vec3 transformed=rockSurface();
       rockPosition=transformed;rockNormal=objectNormal;geology=deposit;
       rockSight=(closeEye-(modelMatrix*vec4(transformed,1.)).xyz)*mat3(modelMatrix);
-      parcel=vec4(quarry.xyz,mod(quarry.w,524288.));rockEdge=transformed-quarry.xyz;
+      parcel=vec4(quarry.xyz,mod(quarry.w,524288.));cellEdge=lattice-quarry.xyz;
     `),v.fragmentShader=Dx+`
    uniform vec4 heatRock[3],inspect;
    ${Em}
@@ -6640,7 +6642,8 @@ fractureHeight+=.013*exposedOre-.004*groove;
        outgoingLight+=vec3(3.71,.198,.013)*level*(arc+2.9*ribs)+vec3(6.,3.13,.53)*arc*arc*level;
      }
      if(inspect.w>=0.&&all(equal(parcel.xyz,inspect.xyz))){
-       vec3 q=abs(rockEdge);
+       // Follow the full cell boundary even on a deeply chipped edge.
+       vec3 q=abs(cellEdge);
        float v=max(min(q.x,q.y),min(max(q.x,q.y),q.z));
        float strong=mod(parcel.w,8.)==inspect.w?1.:.55;
        float px=max(.002,fwidth(v));
