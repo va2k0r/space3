@@ -9606,8 +9606,7 @@ vec2 icePath(int code){
     const vec4 bands=vec4(5.,12.,32.,77.);
     return iceTransmission((code&8)==0?float(code&3):bands[code&3],(code&4)!=0);
 }
-// Filter the physical assay before evaluating a single stroke at the
-// fragment. A difference in tessellation cannot move the specular line.
+// Filter the geological survey before evaluating light at the fragment.
 #ifdef FLIGHT_SURVEY
 uniform highp samplerCube terrainOre;
 uniform float reliefWeight;
@@ -9625,8 +9624,7 @@ vec3 filteredLight(vec2 path,vec3 p,vec3 n,vec3 view,vec3 star,float direct){
     if(day<0.){
         // The same radiant fissure is visible throughout the night.
         // Neither the sun shadow map nor a change in heading powers it.
-        float warmth=.5+.5*sin(dot(p,vec3(.11,-.06,.14)));
-        return vec3(.076+.052*warmth,2.38+warmth,.145)*path.y*forward*(1.-smoothstep(-.18,0.,day));
+        return vec3(.088,2.88,.123)*path.y*forward*(1.-smoothstep(-.18,0.,day));
     }
     if(path.x==0. || direct<=0. || forward==0.)return vec3(0.);
     vec3 incoming=refract(-star,n,.758);
@@ -9641,29 +9639,46 @@ vec3 filteredLight(vec2 path,vec3 p,vec3 n,vec3 view,vec3 star,float direct){
     float alignment=clamp(dot(bisector,n),0.,1.);
     return amethyst*path.x*direct*forward*smoothstep(.0,.32,day)*(.23+.77*pow(alignment,6.));
 }
-// Follow the centre of the actual folds in glacial-beds.hpp. The
-// derivative is evaluated in screen pixels normal to each fracture.
-float iceStroke(bool hot,vec3 p,float radius,vec3 dx,vec3 dy){
-    vec3 axis=hot?vec3(.69,.31,-.57):vec3(.28,-.46,.70);
-    vec3 warp=hot?vec3(-.071,.036,.105):vec3(.083,.137,-.047);
-    float scale=max(1.,radius/490.);
-    float pitch=hot?.051*radius/scale:59.,amp=hot?4.8:5.4;
-    float u=dot(p,warp)/scale;
-    float phase=dot(axis,p)/scale+amp*sin(u);
-    vec3 slope=(axis+amp*cos(u)*warp)/scale;
-    if(hot){
-        // Secondary buckling interrupts the repeated parallel bands.
-        vec3 crossFold=vec3(.078,-.14,-.095);
-        float v=dot(p,crossFold)/scale;
-        phase+=.122*pitch*sin(v);
-        slope+=.122*pitch*cos(v)*crossFold/scale;
-    }
-    float pixel=max(.0001,length(vec2(dot(slope,dx),dot(slope,dy))));
-    float offset=abs(phase-pitch*round(phase/pitch));
-    float core=1.-smoothstep(.16,.84,offset/min(pixel,pitch*.20));
-    float halo=exp2(-2.2*offset/max(.37,min(pixel,2.4)));
-    return (core+.23*halo)*(1.-smoothstep(.32,.82,pixel/pitch));
+#ifdef FLIGHT_SURVEY
+// Transmission through a rough ice lens. All frequencies live on the
+// planet, including across cube-map seams and the switch to metre faces.
+// Fade unresolved octaves into the diffuse component before they shimmer.
+float iceGrain(vec3 q){
+    return textureLod(grain,q/64.,0.).r-.5;
 }
+vec3 iceRadiance(vec3 light,vec2 path,vec3 p,float radius,vec3 dx,vec3 dy){
+    if(max(light.g,light.b)<=0.)return vec3(0.);
+    float scale=clamp(236./radius,.061,1.35);
+    // Use the geocentric direction, so a change of tessellation or
+    // a steep ridge cannot stretch a pocket into a scratch.
+    vec3 q=normalize(p)*(scale*radius)+mod(radius,64.)*vec3(.17,-.41,.63);
+    float footprint=max(length(dx),length(dy))*scale;
+    float medium=1.-smoothstep(1.7,4.2,footprint);
+    float fine=1.-smoothstep(.48,1.85,footprint);
+    float strata=iceGrain(q*.119);
+    float cloud=iceGrain(q.yzx*.167+vec3(3.2,-4.7,1.4));
+    vec3 bend=vec3(cloud,strata,cloud-strata);
+    float vein=iceGrain(q.zxy*.32+1.23*bend);
+    float frost=iceGrain(q*.71+2.7*bend+.36*vein);
+    float detail=iceGrain(q.yzx*1.52+1.9*bend);
+    // Thick frost spreads a weak, cool halo. Clear pockets concentrate
+    // the same light in small irregular openings in the scattering layer.
+    float field=.71*strata+.63*cloud+.54*vein*medium+.25*frost*fine;
+    float clear=smoothstep(-.046,.37,field);
+    float lens=smoothstep(.081,.48,field+.18*detail*fine);
+    float depth=max(path.x,path.y);
+    float spread=smoothstep(-.22,.4,.73*strata+.65*cloud+.22*vein*medium);
+    float haze=.004+.039*spread+.006*smoothstep(-.14,.36,field);
+    float core=.11*clear*clear+.18*lens*lens;
+    float distant=smoothstep(1.35,5.,footprint);
+    bool hot=light.g>light.b;
+    vec3 diffuse=hot?light.g*vec3(.12,.79,.69-.48*clear):light.b*vec3(.72,.31,1.33);
+    vec3 glow=diffuse*haze;
+    float focus=(.55+.45*depth)*(hot?1.:2.4);
+    return (light*(core+.014*distant)*focus+glow)*sqrt(depth)
+            *(1.-smoothstep(6.,19.,footprint));
+}
+#endif
 // The optical normal changes along a bed, not at each voxel boundary.
 vec3 prospect(vec4 mask,vec3 p,vec3 n,vec3 view,vec3 light,float direct){
     float day=dot(n,light);
@@ -9690,9 +9705,8 @@ vec3 prospect(vec4 mask,vec3 p,vec3 n,vec3 view,vec3 light,float direct){
 float mineralStroke(vec4 mask,vec3 p,vec3 dx,vec3 dy){
     bool geode=mask.y>0.;
     vec3 normal=geode?vec3(.28,-.46,.70):
-                mask.w>0.?vec3(.69,.31,-.57):
                 mask.x>0.?vec3(.54,-.74,.35):vec3(-.25,.56,.81);
-    float pitch=geode?59.:(mask.w>0.?17.:(mask.x>0.?12.:8.));
+    float pitch=geode?59.:(mask.x>0.?12.:8.);
     vec3 warp=vec3(.083,.137,-.047);
     float u=dot(p,warp);
     float amplitude=geode?.54:2.6;
@@ -9706,6 +9720,24 @@ float mineralStroke(vec4 mask,vec3 p,vec3 dx,vec3 dy){
     float stroke=1.-smoothstep(.16,.84,offset/min(pixel,pitch*.33));
     return stroke*(1.-smoothstep(.39,1.04,pixel/pitch));
 }
+
+#ifdef FLIGHT_SURVEY
+// Share the optical response across the orbital mesh and the flight
+// terrain. Only exposed, sunlit minerals produce a sharp reflection.
+vec3 surveyLight(vec4 mask,vec2 path,vec3 p,float radius,vec3 n,vec3 view,vec3 star,
+                 float direct,float coverRange,float faceRange){
+    sampleBed(n,mask,path);
+    vec3 dx=dFdx(p),dy=dFdy(p);
+    if(coverRange>0. && max(path.x,path.y)>0.){
+        vec3 light=filteredLight(path,p,n,view,star,direct);
+        return coverRange*iceRadiance(light,path,p,radius,dx,dy);
+    }
+    if(faceRange<=0. || dot(mask,vec4(1.))==0.)return vec3(0.);
+    vec3 light=prospect(mask,p,n,view,star,direct);
+    if(mask.w>0.)return faceRange*iceRadiance(light,vec2(0.,mask.w),p,radius,dx,dy);
+    return faceRange*mineralStroke(mask,p,dx,dy)*light;
+}
+#endif
 `;var c6=`#version 300 es
 precision highp float;
 precision highp sampler3D;
@@ -9797,20 +9829,10 @@ void main(){
         }
         if(orbit>0. && orbit<1.)
             c=mix(upland(local,body.x,climate,star,insolation),c,orbit);
-        // A sample permits a reflection along the bed. Never light the
-        // whole footprint of a coarse orbital measurement.
         float range=smoothstep(21.,61.,height-max(0.,body.z-29.));
         vec4 mask=survey*smoothstep(vec4(.46),vec4(.85),samples);
-        vec2 path=survey*buried*smoothstep(vec2(.16),vec2(.51),buried);
-        sampleBed(n,mask,path);
-        vec3 dpdx=dFdx(local),dpdy=dFdy(local);
-        if(max(path.x,path.y)>0.){
-            float stroke=iceStroke(path.y>0.,local,body.x,dpdx,dpdy);
-            c+=stroke*filteredLight(path,local,n,view,star,insolation);
-        }else if(range>0. && dot(mask,vec4(1.))>0.){
-            float stroke=mineralStroke(mask,local,dpdx,dpdy);
-            c+=range*stroke*prospect(mask,local,n,view,star,insolation);
-        }
+        vec2 path=survey*buried*(.3+.7*smoothstep(vec2(0.),vec2(.79),buried));
+        c+=surveyLight(mask,path,local,body.x,n,view,star,insolation,1.,range);
     }
     vec4 haze=texture(gas,gl_FragCoord.xy*pixel);
     if(groundBody)c=localAir(c,local,local-ray,body.x,climate,star,body.w,haze);
@@ -10424,20 +10446,9 @@ void main(){
     float orbital=climate>0.?0.:smoothstep(94.,284.,altitude);
     float remote=flatLand?1.-groundDetail:smoothstep(21.,61.,altitude-cloudLift);
     float horizon=flatLand?remote:max(smoothstep(27.,72.,d)*smoothstep(-36.,-4.,level),remote);
-    vec3 flash=vec3(0.);
-    vec3 dpdx=dFdx(point),dpdy=dFdy(point);
-    vec3 through=vec3(0.);
     vec4 mask=underIce!=0?vec4(0.):oreMask(ice);
     vec2 path=underIce!=0?iceTransmission(float(underIce&127),(underIce&128)!=0):vec2(0.);
-    sampleBed(radial,mask,path);
-    if(max(path.x,path.y)>0.){
-        through=filteredLight(path,point,radial,toEye,toSun,insolation);
-        float stroke=iceStroke(path.y>0.,point,surface.w,dpdx,dpdy);
-        flash=through*stroke*horizon;
-    }else if(remote>0. && dot(mask,vec4(1.))>0.){
-        float stroke=mineralStroke(mask,point,dpdx,dpdy);
-        flash=(remote*stroke)*prospect(mask,point,radial,toEye,toSun,insolation);
-    }
+    vec3 flash=surveyLight(mask,path,point,surface.w,radial,toEye,toSun,insolation,horizon,remote);
     vec3 reflected=vec3(0.);
     if(orbital>0.){
         reflected=insolation*euridice(-toEye,radial,normalize(vec3(-.12,-.805,-.62)),normalize(vec3(.299,.922,-.21)),toSun);
@@ -10763,42 +10774,65 @@ Buried iceHit(vec3 entry,vec3 ray){
     }
     return Buried(vec3(0.),0.,-1);
 }
-// Model a submerged face underneath the fractures. The edge, side
-// shading and contact line are measured on the hit cube, not on the ice.
+// The outline belongs to the whole pocket. At a shared face the light
+// continues into the next metre of the same ore without a dark grid.
+float oreEdge(ivec3 cell,vec3 offset,vec3 axis,int kind){
+    float edge=.5-abs(dot(offset,axis));
+    ivec3 neighbour=cell+ivec3(sign(offset)*axis);
+    if(any(lessThan(neighbour,ivec3(0))) || any(greaterThanEqual(neighbour,ivec3(32))))return edge;
+    return int(255.*texelFetch(iceCells,neighbour,0).r+.5)==kind?1.:edge;
+}
 vec4 submergedOre(vec3 p,vec3 look,float lamp,float daylight,float px,float range){
-    vec3 ray=refract(-look,normal,.76);
-    Buried hit=Buried(vec3(0.),0.,-1);
     float near=1.-smoothstep(8.,12.,range);
-    if(iceWindow.w>0. && near>0.)hit=iceHit(samplePoint,ray);
+    bool tracing=iceWindow.w>0. && near>0.;
+    if(!tracing && underIce==0)return vec4(0.);
+    // Bubbles distort the ray a little more for each metre travelled.
+    // The distortion is fixed in the ice as the observer moves.
+    vec3 lens=normal,ray=-normal;
+    Buried hit=Buried(vec3(0.),0.,-1);
+    if(tracing){
+        vec3 bend=vec3(iceGrain(p*1.41),iceGrain(p.yzx*1.86),iceGrain(p.zxy*2.35));
+        lens=normalize(normal+.15*bend);
+        ray=refract(-look,lens,.76);
+        hit=iceHit(samplePoint,ray);
+    }
     float glare=smoothstep(.008,.165,lamp);
     float depthM=float(underIce&127);
     bool hot=(underIce&128)!=0;
     // At long range retain only faint, depth-filtered light from the
     // measured ice column. No invented graphic or repeating fracture.
-    float distant=underIce==0?0.:iceTransmission(depthM,hot).x+iceTransmission(depthM,hot).y;
+    float distant=0.;
+    if(underIce!=0 && (near<1. || hit.kind<0)){
+        vec2 path=iceTransmission(depthM,hot);
+        float cloud=iceGrain((p-normal*min(depthM,12.))*1.12);
+        distant=(path.x+path.y)*(.74+.62*cloud);
+    }
     vec4 farGlow=(hot?vec4(.001,.043,.004,.046)*(1.-.98*glare):
                        vec4(.049,.005,.083,.061)*min(1.,lamp+daylight))*distant;
     if(hit.kind<0)return farGlow;
     if(hit.kind==0)return farGlow*(1.-near);
-    vec3 inside=p+ray*hit.distanceM-hit.face*.002;
-    vec3 rim=.5-abs(fract(inside)-.5)+abs(hit.face);
-    float edge=min(rim.x,min(rim.y,rim.z));
+    vec3 travel=ray*hit.distanceM-hit.face*.002;
+    vec3 inside=p+travel;
+    vec3 local=samplePoint-iceWindow.xyz+travel;
+    ivec3 cell=ivec3(floor(local));
+    vec3 offset=fract(local)-.5;
+    float edge=min(oreEdge(cell,offset,abs(hit.face.yzx),hit.kind),
+                   oreEdge(cell,offset,abs(hit.face.zxy),hit.kind));
     float haze=1.-1./(1.+.21*max(0.,hit.distanceM-1.));
-    float margin=.043+.095*haze+min(.055,px);
+    float margin=.24+.21*haze+min(.055,px);
     float interior=smoothstep(.0,margin,edge);
-    float lip=1.-smoothstep(.0,margin,abs(edge-margin));
     float side=.47+.53*max(0.,dot(hit.face,normal));
-    float fleck=textureLod(grain,inside*.041,0.).r;
-    float relief=(.63+.32*fleck+.13*hit.face.y)*side*(.21+.79*interior);
-    float amount=relief*(1.-haze)*(.83+.17*lip);
+    float inclusions=iceGrain(inside*1.37)+.46*iceGrain(inside.zxy*3.1);
+    float clear=smoothstep(-.26,.33,inclusions);
+    float amount=side*(.04+.96*interior)*(1.-haze)*(.32+.78*clear);
     vec4 ore;
     if(hit.kind==3){
         ore=vec4(.002,.35,.013,.37)*amount*(1.-.985*glare);
     }else{
-        vec3 incident=refract(normalize(worldPos-lampOrigin),normal,.76);
+        vec3 incident=refract(normalize(worldPos-lampOrigin),lens,.76);
         float glint=pow(max(0.,dot(hit.face,-normalize(ray+incident))),18.);
         float beam=min(1.,lamp*(1.15+.62*glint)+.65*daylight);
-        ore=vec4(.118,.014,.225,.245)*amount*beam*(1.-haze);
+        ore=vec4(.135,.015,.252,.263)*amount*beam*(1.-haze);
     }
     return mix(farGlow,ore,near);
 }
