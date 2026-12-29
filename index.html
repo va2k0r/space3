@@ -517,9 +517,12 @@ body:not(.playing[data-pad]) :is(#directions,#picker),main.aboard :is(#direction
 }
 @media(min-width:751px){
   #guide:not(.builds){margin-block-start:max(2dvh,50dvh - 24em);max-height:min(96dvh,48em)}
-  /* Leave the entire footer reachable with the longer controller bindings. */
-  #guide dl.padOnly>.chapter{margin-top:.67em}
-  [data-pad] .bindings .atlas{margin-top:.65em}
+  /* Fit both suit guides above the footer without shrinking the type. */
+  #guide:not(.pilot) dl>div:not(.chapter){margin-block:.08em}
+  #guide:not(.pilot) dl>.chapter{margin-top:.6em}
+  #guide:not(.pilot) .atlas{margin-top:.6em}
+  #guide:not(.pilot) .workshop{padding-block:.95em}
+  #guide:not(.pilot) .workshop h2:not(:first-child){padding-top:.48em;margin-top:.48em}
 }
 [data-pad][data-scene-entered] #resume:before{content:"Menu · "}
 #guide.builds{font-size:clamp(9px,min(1.37vw,2.26dvh),54px);width:68em;--pad:1.55em}
@@ -1024,7 +1027,7 @@ body>#vrOption button:is(:hover,:focus-visible){color:var(--ink);background:var(
         <div class="both"><dt>Flight data / pause</dt><dd>F3 / Esc</dd></div>
       </dl>
       <p class="atlas keysOnly"><b>Z</b> Generator &nbsp; <b>X</b> Processor &nbsp; <b>T</b> Hull &nbsp; <b>Y</b> Refinery &nbsp; <b>0</b> Display &nbsp; <b>P</b> Laser</p>
-      <p class="atlas padOnly">Tap to pin a group. Tap the same direction to close or another to switch. Hold to show until release.</p>
+      <p class="atlas padOnly">Tap to pin, switch or close a group. Hold for a quick look.</p>
       <p class="gravityTip">Only planets and moons have gravity.</p>
       <p class="helmTip">Cycle the route to find the patrols or fly back to Shipyard. Break sight behind rock or dust. Keep the ship in view. Press B when the target locks.</p>
       </section>
