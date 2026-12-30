@@ -11512,7 +11512,9 @@ void main(){
     else if(kind>0){
         buried=submergedOre(q,view,lightCone,key,px,d);
         c=glacier(bed,normal,q,kind/2,view,ao,key,lightCone,px,d,buried);
-        if(underIce==0)c*=1.-.80*shelter*(1.-smoothstep(.0,.31,key+lightCone));
+        // The ore contributes only along the refracted ray. Its presence
+        // must never switch the entire metre of cover to daylight.
+        c*=1.-.80*shelter*(1.-smoothstep(.0,.31,key+lightCone));
     }
     // The silver-blue colony reaches a few centimetres around the lip.
     // A climber below a shelf sees it before the flowers on top.
@@ -11536,12 +11538,13 @@ void main(){
     float depthFraction=clamp(-h/surface.w,0.,1.);
     float conduit=mix(1.,.33,sqrt(depthFraction));
     float caveLight=smoothstep(1.,14.,-h);
-    if(kind>0 && kind<8 && (kind&1)==0){
+    bool frozen=kind>0 && kind<8 && (kind&1)==0;
+    if(frozen){
         float inputSun=mix(max(0.,day),iceSun[min(4,branch)],caveLight);
         float fracture=abs(mineral(q*.79+bed.vein*.11)-.54);
         float glint=exp2(-35.*fracture);
         float power=(.024+inputSun*.976)*conduit*(.065+.75*caveLight);
-        if(underIce==0)power*=1.-.71*shelter;
+        power*=1.-.82*shelter;
         c+=power*(vec3(.062,.462,.84)*(.45+.63*soil)+glint*vec3(.44,1.12,1.64))*(.54+.46*ao);
     }
     if(!outerRows && apronDetail<1. && (h< -1. || kind>=8 || sky<.7 || cloudLift>0.)){
@@ -11560,7 +11563,26 @@ void main(){
             vec3 stepOut=axis*(normal+view)*1.84/volume;
             vec2 flux=.65*glow.gb+.35*texture(geodeField,probe+stepOut).gb*(1.-apronDetail);
             vec3 bounce=vec3(.012,.39,.029)*flux.x*(.31+.69*caveLight)*(1.-.87*smoothstep(.008,.165,lightCone));
-            bounce+=vec3(.026,.255,.53)*flux.y*conduit*caveLight*(1.-.74*shelter);
+            vec3 cold=vec3(.026,.255,.53);
+            vec3 spill=cold*flux.y;
+            if(shelter>0.){
+                // Only a little light returns to the ice itself. The rock
+                // gathers light across the face and from the opposite wall.
+                // Keep the footprint fixed in the gallery as the eye turns.
+                vec3 diffuse=cold*glow.b*.06;
+                if(!frozen && !fissile(kind)){
+                    vec3 u=axis*normal.yzx*3.4/volume,v=axis*normal.zxy*3.4/volume;
+                    float sides=textureLod(geodeField,probe+u,0.).b+textureLod(geodeField,probe-u,0.).b+
+                                textureLod(geodeField,probe+v,0.).b+textureLod(geodeField,probe-v,0.).b;
+                    float front=textureLod(geodeField,probe+axis*normal*3.4/volume,0.).b;
+                    float pool=.46*glow.b+(.09*sides+.18*front)*(1.-apronDetail);
+                    // A broad bank must still read brighter than the rock
+                    // beside it. Preserve the falloff at the edge of the pool.
+                    diffuse=vec3(.098,.35,.58)*(.46+2.55*bed.rock)*(pool/(1.+3.*pool));
+                }
+                spill=mix(spill,diffuse,shelter);
+            }
+            bounce+=spill*conduit*caveLight;
             c+=bounce*(.22+.78*ao)*(.38+.49*bed.chip+.29*wind);
         }
     }
