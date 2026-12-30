@@ -10934,7 +10934,11 @@ void main(){
             vec2 outwards=vec2(-dir.y,dir.x);
             float s=float(gl_InstanceID%count+(gl_VertexID&1))-gridEdge;
             at=patchCentre()+outwards*gridEdge+dir*s;
-            y=gl_VertexID<2?rimPost(at):limits.x;
+            // Cover the last subpixel between a stepped tread and
+            // the survey. Only extend the closing face, never a post,
+            // a low pass or either bank of a laser cut.
+            float guard=cutPlane.w>0.?0.:.3125*smoothstep(.02,.6,flightCurve*surface.w);
+            y=gl_VertexID<2?rimPost(at)+guard:limits.x;
             normal=-vec3(outwards.x,0.,outwards.y);
         }else if(boundary==4){
             const int tri[6]=int[6](0,1,2,2,1,3);
@@ -11034,7 +11038,7 @@ uniform mat4 lightMatrix,wideMatrix;
 uniform vec3 eye,sun,target,targetSide,lampOrigin,forward;
 uniform float headlamp,selected,palette,eclipse,rimDistance;
 uniform bool outerRows;
-uniform float gridEdge;
+uniform float gridEdge,detailRing;
 uniform highp int boundary;
 uniform highp vec2 limits;
 #include <terrain-atlas>
@@ -11141,10 +11145,21 @@ void main(){
     float level=flatLand?h:h/max(1.,surface.w/243.);
     float day=dot(up,sun);
     float altitude=flatLand?eye.y-surface.y-surface.w:length(eye-surface.xyz)-surface.w;
+    // The square is only a residency bound. A slope approaches its
+    // survey material by distance along the ground, before it can hit
+    // any side of that square. Leave the entire low pass untouched.
+    float approach=flatLand?smoothstep(38.,82.,altitude-cloudLift):0.;
+    float apronDetail=0.;
+    if(approach>0. && gridEdge>0.){
+        float reach=length((samplePoint-surface.xyz).xz);
+        float fraction=reach/max(1.,detailRing);
+        apronDetail=approach*max(1.-smoothstep(8.,36.,detailRing),
+                                smoothstep(.44,.98,fraction));
+    }
     // The home world keeps its editable faces even in orbit. A pixel
     // alternately hitting a tread and a riser must see the same broad
     // slope. Keep actual corners, openings and all close contact shadows.
-    float distantFace=smoothstep(.22,.84,d*pixel.y)*smoothstep(24.,86.,altitude);
+    float distantFace=max(apronDetail,smoothstep(.22,.84,d*pixel.y)*smoothstep(24.,86.,altitude));
     vec2 faceUV=clamp(uv,0.,1.);
     float corner=mix(mix(occlusion.x,occlusion.y,faceUV.x),mix(occlusion.z,occlusion.w,faceUV.x),faceUV.y);
     float ao=1.-.59*corner*(1.-distantFace);
@@ -11163,23 +11178,28 @@ void main(){
     vec4 mask=underIce!=0?vec4(0.):oreMask(kind);
     vec2 path=underIce!=0?iceTransmission(float(underIce&127),(underIce&128)!=0):vec2(0.);
     float frost=0.;
-    if(outerRows && boundary==0){
+    if((outerRows && boundary==0) || apronDetail>0.){
+        float sampleWeight=outerRows && boundary==0?1.:apronDetail;
         Post post=terrainPost(radial,surface.w);
+        vec2 postPath=vec2(0.);
         vec4 exposed=vec4(0.);
         for(int i=0;i<3;i++){
             int ore=post.assays[i];
             if(ore<=15)exposed+=post.weights[i]*oreMask(ore);
-            else path+=post.weights[i]*icePath(ore>>4);
+            else postPath+=post.weights[i]*icePath(ore>>4);
         }
-        mask=smoothstep(vec4(.46),vec4(.85),exposed);
-        path*=.3+.7*smoothstep(vec2(0.),vec2(.79),path);
+        mask=mix(mask,smoothstep(vec4(.46),vec4(.85),exposed),sampleWeight);
+        postPath*=.3+.7*smoothstep(vec2(0.),vec2(.79),postPath);
+        path=mix(path,postPath,sampleWeight);
         frost=smoothstep(.57,.96,exposed.x);
-        kind=climate==0. && exposed.x>.5?2:0;
-        st=fract(vec2(q.x,-q.z));
+        if(outerRows && (boundary==0 || apronDetail>=1.)){
+            kind=climate==0. && exposed.x>.5?2:0;
+            st=fract(vec2(q.x,-q.z));
+        }
     }
     float glint=smoothstep(23.,106.,altitude-cloudLift);
     vec3 flash=surveyLight(mask,path,rock,surface.w,radial,toEye,toSun,insolation,glint,glint);
-    if(outerRows && boundary==0 && nativeProfile){
+    if(nativeProfile && ((outerRows && boundary==0) || apronDetail>=1.)){
         float depth=length(rock)-surface.w;
         vec3 distant=surveyRock(radial,surface.w,depth,d,toSun,toEye,insolation);
         distant+=flash+frost*vec3(.014,.089,.147)*max(0.,dot(radial,toSun))*insolation;
@@ -11194,6 +11214,7 @@ void main(){
     vec2 gap=min(st,1.-st);
     float lip=min(gap.x,gap.y);
     float footprint=max(max(.00001,d*pixel.y),outerRows?px:gap.x<gap.y?fwidth(st.x):fwidth(st.y));
+    footprint=mix(footprint,px,apronDetail);
     // Carry the lighting basis with the column. A resolved riser
     // remains darker than its upper tread throughout the ascent.
     vec3 incident=sun;
@@ -11208,7 +11229,7 @@ void main(){
     vec3 slope=mix(normal,up,distantFace);
     slope=dot(slope,slope)<.0001?up:normalize(slope);
     Stratum layer=stratum(q,slope,up,incident,view,insolation,day,mix(shadow,1.,distantFace),ao,st,px,footprint,h,level,d,
-        mix(turf,1.,distantFace),skirt,mix(variation,.5,distantFace),freeEdge,root,
+        mix(turf,1.,distantFace),mix(skirt,1.,apronDetail),mix(variation,.5,distantFace),freeEdge*(1.-apronDetail),root,
         kind,climate==4.,flatLand && climate==0. && cloudLift>0.);
     Bed bed=layer.bed;
     vec3 c=layer.lit,albedo=layer.albedo;
@@ -11226,6 +11247,9 @@ void main(){
         c+=sparkle(bed,view,l,lightCone*.58,cover);
     }
     float shelter=flatLand?smoothstep(2.,16.,-h):smoothstep(5.,22.,-level);
+    // A depression seen from a high orbit is open ground. Only an
+    // observer inside the relief needs the underground lighting model.
+    if(flatLand && nativeProfile)shelter*=1.-approach;
     float skylight=key*(1.-smoothstep(36.,87.,-h));
     if(flatLand && limits.y>0.)skylight=0.;
     if(shelter>0. && palette<4.){
@@ -11309,8 +11333,13 @@ void main(){
     // A submerged hot face absorbs some of the cyan backscatter. Keep
     // the cold surface visible even at a depth of a single metre.
     if(buried.g>buried.b)c.rb*=1.-vec2(.52,1.08)*buried.a;
+    if(flatLand && nativeProfile && approach>0.){
+        vec3 scree=vec3(.113,.173,.266)*.41+.148*bed.rock;
+        c=mix(c,scree,approach*smoothstep(5.,22.,-h));
+        c+=apronDetail*frost*vec3(.014,.089,.147)*max(0.,day)*insolation;
+    }
     int family=kind==0?0:kind<=6?2-(kind&1):(kind<=10||kind==14)?3:4;
-    c*=inclusion(st,variation,family,bed.chip,px)*(1.-.10*joint);
+    c*=inclusion(st,variation,family,bed.chip,px)*(1.-.10*joint*(nativeProfile?1.-apronDetail:1.));
     if(selected>.5 && all(equal(target,block))){
         float line=1.-smoothstep(footprint*.9,footprint*2.15,lip);
         float rim=1.-smoothstep(footprint*2.,footprint*3.5,lip);
