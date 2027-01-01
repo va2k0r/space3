@@ -9916,15 +9916,18 @@ float vapourNoise(vec3 point){
     vec3 q=point-.5;
     return textureLod(grain,(floor(q)+smoothstep(0.,1.,fract(q))+.5)/64.,0.).r;
 }
+vec3 cloudCoordinates(vec3 p,bool high){
+    p.xz+=(high?vec2(2.16,-.83):vec2(-1.12,.38))*cloudTime;
+    return p*(41./(cloudBands.y-cloudBands.x)*cloudProfile.w)+cloudProfile.xyz;
+}
 float cloudWater(vec3 p,float h,out vec3 billow){
     billow=vec3(0.);
     bool high=h>=cloudBands.z;
     vec2 band=high?cloudBands.zw:cloudBands.xy;
     if(h<=band.x || h>=band.y)return 0.;
     float u=(h-band.x)/(band.y-band.x);
-    p.xz+=(high?vec2(2.16,-.83):vec2(-1.12,.38))*cloudTime;
     float depth=cloudBands.y-cloudBands.x;
-    p=p*(41./depth*cloudProfile.w)+cloudProfile.xyz;
+    p=cloudCoordinates(p,high);
     float mass=vapourNoise(p*.0075);
     vec3 cells=p.yzx*.027+mass;
     float roll=vapourNoise(cells);
@@ -11050,6 +11053,43 @@ vec3 cloudPoint(vec3 q){
     return q-bendAxis.xyz*rise;
 }
 float firstCloud=1e20;
+// The softer, four-octave cloud field from before the tall cumulus
+// decks. Advect both columns in their own wind and planet coordinates.
+float softColumn(vec3 n,bool high){
+    vec2 band=high?cloudBands.zw:cloudBands.xy;
+    vec3 p=cloudCoordinates(n*(planet.w+.5*(band.x+band.y)),high);
+    float mass=vapourNoise(p*.015);
+    float roll=vapourNoise(p.yzx*.041+mass);
+    float curl=vapourNoise(p.zxy*.113+roll);
+    float veil=vapourNoise(p.xzy*.259+curl);
+    return .46*mass+.285*roll+.17*curl+.085*veil;
+}
+
+vec3 cloudLight(float day,float dawn,float scatter){
+    vec3 light=mix(vec3(.84,.29,.12),vec3(.98,.96,.91),smoothstep(.0,.47,day));
+    vec3 shade=mix(vec3(.009,.014,.038),vec3(.126,.207,.335),dawn);
+    return mix(shade,light,scatter*dawn);
+}
+
+// From orbit, project the two columns onto the near side of the
+// cloud base, above the tallest ridges. Soften the silhouette before
+// the tangent, where a long path would otherwise form a bright ring.
+vec4 orbitalCover(vec3 ray,vec3 closest,float b,float rho,float bottom){
+    if(b>=0. || rho>=bottom*bottom)return vec4(0.);
+    float leg=sqrt(bottom*bottom-rho);
+    vec3 n=(closest-ray*leg)/bottom;
+    vec3 local=orbitBasis*n;
+    float low=softColumn(local,false),high=softColumn(local,true);
+    float density=smoothstep(.38,.72,mix(low,high,.59));
+    float edge=min(bottom,planet.w*(1.05+.12*density));
+    float rim=smoothstep(.94*planet.w,edge,sqrt(rho));
+    float opacity=(.11+.265*density)*(1.-rim);
+    if(opacity>.001)firstCloud=-b-leg;
+    float day=dot(n,sun),dawn=smoothstep(-.23,.17,day);
+    vec3 c=cloudLight(day,dawn,.32+.48*high+.12*density);
+    return opacity*vec4(c,1.);
+}
+
 vec4 cloudLayer(vec3 ray,vec3 p){
     vec4 color=vec4(0.);
     float b=dot(p,ray);
@@ -11061,10 +11101,19 @@ vec4 cloudLayer(vec3 ray,vec3 p){
     top+=.4*planet.w*bendAxis.w;
     float cap=top*top-rho;
     if(cloudBands.w<=0.)return color;
-    float distant=continuousShell?1.:smoothstep(planet.w,planet.w+45.,sqrt(rho));
     if(cap<=0.)return color;
     float a=max(-b-sqrt(cap),0.),z=-b+sqrt(cap);
     if(z<=a)return color;
+    // Keep the horizon compact until the last part of the approach.
+    // Finish the handoff above the physical tops so that rain, both
+    // decks and the dry interval always use the full volume.
+    float height=length(p)-planet.w;
+    float limb=sqrt(rho);
+    float span=mix(124.,64.,smoothstep(.95*planet.w,1.18*planet.w,limb));
+    float orbit=storm?0.:smoothstep(8.,span,height-cloudBands.w);
+    vec4 blanket=vec4(0.);
+    if(orbit>0.)blanket=orbitalCover(ray,closest,b,rho,bottom);
+    if(orbit>=1.)return blanket;
     float inner=bottom*bottom-rho;
     float split=z,gap=0.,transmission=1.;
     if(inner>0.){
@@ -11082,7 +11131,7 @@ vec4 cloudLayer(vec3 ray,vec3 p){
                 // protrudes beyond the reference limb can show backlight.
                 if(b<0.){
                     float crest=bottom-(storm?3.:15.);
-                    transmission=smoothstep(crest,crest+8.,sqrt(rho));
+                    transmission=smoothstep(crest,crest+8.,limb);
                 }
             }
         }
@@ -11090,12 +11139,12 @@ vec4 cloudLayer(vec3 ray,vec3 p){
     if(z<=a)return color;
     // A distant column reads as a veil. A nearby bank can obscure the
     // view even when there are only a few metres of water ahead.
-    float height=length(p)-planet.w;
     float exterior=smoothstep(cloudBands.w-24.,cloudBands.w+90.,height);
     float veil=storm?mix(.68,.71,exterior):mix(.54,.51,exterior);
+    float distant=continuousShell?1.:smoothstep(planet.w,planet.w+45.,limb);
     // Keep distinct crowns on the limb. A thin outer fringe scatters
     // less than a vertical column but never disappears with distance.
-    float rim=smoothstep(planet.w,planet.w+.93*cloudBands.w,sqrt(rho));
+    float rim=smoothstep(planet.w,planet.w+.93*cloudBands.w,limb);
     veil*=1.-(storm?.1:.33)*rim*exterior;
     float size=(cloudBands.y-cloudBands.x)/41.;
     // Clip only the final step. Rounding the count moves every sample
@@ -11130,7 +11179,7 @@ vec4 cloudLayer(vec3 ray,vec3 p){
         vec3 billow,unused;
         float d=cloudWater(local,h,billow)*(back?transmission:1.);
         if(d<.003)continue;
-        if(firstCloud>1e19)firstCloud=range;
+        firstCloud=min(firstCloud,range);
         vec3 n=normalize(q);
         float day=dot(n,sun);
         vec2 band=h>=cloudBands.z?cloudBands.zw:cloudBands.xy;
@@ -11150,9 +11199,7 @@ vec4 cloudLayer(vec3 ray,vec3 p){
             scatter=clamp(scatter+.48*relief*(1.-smoothstep(5.,18.,range)),0.,1.);
         }
         float dawn=smoothstep(-.23,.17,day);
-        vec3 light=mix(vec3(.84,.29,.12),vec3(.98,.96,.91),smoothstep(.0,.47,day));
-        vec3 shade=mix(vec3(.009,.014,.038),vec3(.126,.207,.335),dawn);
-        vec3 c=mix(shade,light,scatter*dawn);
+        vec3 c=cloudLight(day,dawn,scatter);
         c+=glint*vec3(.27,.18,.09)*dawn;
         float past=smoothstep(-3.,31.,range+b)*smoothstep(.0,56.,range);
         float visibility=mix(1.,distant,past*smoothstep(25.,47.,height));
@@ -11168,7 +11215,7 @@ vec4 cloudLayer(vec3 ray,vec3 p){
         through-=weight;
         color+=weight*mix(veil,.998,nearby)*vec4(c,1.);
     }
-    return color;
+    return mix(color,blanket,orbit);
 }
 `;var z$=`#version 300 es
 precision highp float;
