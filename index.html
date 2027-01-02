@@ -11089,41 +11089,11 @@ vec3 cloudPoint(vec3 q){
     return q-bendAxis.xyz*rise;
 }
 float firstCloud=1e20;
-// The softer, four-octave cloud field from before the tall cumulus
-// decks. Advect both columns in their own wind and planet coordinates.
-float softColumn(vec3 n,bool high){
-    vec2 band=high?cloudBands.zw:cloudBands.xy;
-    vec3 p=cloudCoordinates(n*(planet.w+.5*(band.x+band.y)),float(high));
-    float mass=vapourNoise(p*.015);
-    float roll=vapourNoise(p.yzx*.041+mass);
-    float curl=vapourNoise(p.zxy*.113+roll);
-    float veil=vapourNoise(p.xzy*.259+curl);
-    return .46*mass+.285*roll+.17*curl+.085*veil;
-}
 
 vec3 cloudLight(float day,float dawn,float scatter){
     vec3 light=mix(vec3(.84,.29,.12),vec3(.98,.96,.91),smoothstep(.0,.47,day));
     vec3 shade=mix(vec3(.009,.014,.038),vec3(.126,.207,.335),dawn);
     return mix(shade,light,scatter*dawn);
-}
-
-// From orbit, project the two columns onto the near side of the
-// cloud base, above the tallest ridges. Soften the silhouette before
-// the tangent, where a long path would otherwise form a bright ring.
-vec4 orbitalCover(vec3 ray,vec3 closest,float b,float rho,float bottom){
-    if(b>=0. || rho>=bottom*bottom)return vec4(0.);
-    float leg=sqrt(bottom*bottom-rho);
-    vec3 n=(closest-ray*leg)/bottom;
-    vec3 local=orbitBasis*n;
-    float low=softColumn(local,false),high=softColumn(local,true);
-    float density=smoothstep(.38,.72,mix(low,high,.59));
-    float edge=min(bottom,planet.w*(1.05+.12*density));
-    float rim=smoothstep(.94*planet.w,edge,sqrt(rho));
-    float opacity=(.11+.265*density)*(1.-rim);
-    if(opacity>.001)firstCloud=-b-leg;
-    float day=dot(n,sun),dawn=smoothstep(-.23,.17,day);
-    vec3 c=cloudLight(day,dawn,.32+.48*high+.12*density);
-    return opacity*vec4(c,1.);
 }
 
 vec4 cloudLayer(vec3 ray,vec3 p){
@@ -11140,16 +11110,12 @@ vec4 cloudLayer(vec3 ray,vec3 p){
     if(cap<=0.)return color;
     float a=max(-b-sqrt(cap),0.),z=-b+sqrt(cap);
     if(z<=a)return color;
-    // Keep the horizon compact until the last part of the approach.
-    // Finish the handoff above the physical tops so that rain, both
-    // decks and the dry interval always use the full volume.
+    // Orbit and flight follow the same chords through both moving decks.
+    // Only the lighting and sample budget change with viewing distance.
     float height=length(p)-planet.w;
     float limb=sqrt(rho);
-    float span=mix(124.,64.,smoothstep(.95*planet.w,1.18*planet.w,limb));
-    float orbit=storm?0.:smoothstep(8.,span,height-cloudBands.w);
-    vec4 blanket=vec4(0.);
-    if(orbit>0.)blanket=orbitalCover(ray,closest,b,rho,bottom);
-    if(orbit>=1.)return blanket;
+    float clearance=height-cloudBands.w;
+    float orbit=storm?0.:smoothstep(6.,100.,clearance);
     float inner=bottom*bottom-rho;
     float split=z,gap=0.,transmission=1.;
     if(storm && b<0.){
@@ -11189,6 +11155,10 @@ vec4 cloudLayer(vec3 ray,vec3 p){
     // less than a vertical column but never disappears with distance.
     float rim=smoothstep(planet.w,planet.w+.93*cloudBands.w,limb);
     if(!storm)veil*=1.-.33*rim*exterior;
+    // Long tangents pick up many billows. Keep the distant fringe
+    // translucent without contracting the shell or filling clear paths.
+    float fringe=smoothstep(.89*planet.w,planet.w+.46*cloudBands.w,limb);
+    veil=mix(veil,mix(.36,.075,fringe),orbit);
     float size=(cloudBands.y-cloudBands.x)/41.;
     // Clip only the final step. Rounding the count moves every sample
     // as a ray crosses a step boundary, leaving bands in short shadows.
@@ -11199,12 +11169,20 @@ vec4 cloudLayer(vec3 ray,vec3 p){
     #ifdef ORBITAL_BANKS
     count=min(count,24.);
     #endif
+    // Keep at least four samples per deck on an inbound radial ray
+    // even at minimum detail. Longer grazing paths need more samples.
+    if(!storm){
+        float budget=clamp((z-a)*.09/size,12.,20.);
+        count=mix(count,min(count,budget),orbit);
+        count=max(count,10.*smoothstep(-6.,8.,clearance));
+    }
     // Bias the existing samples towards the eye inside the volume. A
     // long tangent ray must still resolve the first metre of wet air.
     float focus=max(0.,1.-.58*count/(z-a))*(1.-smoothstep(3.,64.,a));
     // Resolve the outer part of a deep atmosphere even from the ground.
     // The temperate near-eye bias undersamples a kilometre of thin gas.
     if(storm)focus*=.32;
+    else focus*=1.-smoothstep(0.,8.,clearance);
     float jitter=.46+.08*coverageRank(gl_FragCoord.xy);
     float left=a,through=1.;
     vec3 shaft=sun*(8.*size),localSun=orbitBasis*shaft;
@@ -11232,7 +11210,9 @@ vec4 cloudLayer(vec3 ray,vec3 p){
         float open=smoothstep(band.x,band.y,h);
         // A finite difference towards the star reveals the sunward
         // face and the blue underside of each lobe, including in flight.
-        float cover=ringDetail>=2?d*(1.-open):cloudWater(local+localSun,length(q+shaft)-planet.w,unused);
+        float cover=d*(1.-open);
+        if(ringDetail<2 && orbit<1.)
+            cover=mix(cloudWater(local+localSun,length(q+shaft)-planet.w,unused),cover,orbit);
         float scatter=clamp(.49+.24*open+.59*d-1.08*cover+.12*crossing*(d-cover),0.,1.);
         // Light reaches a billow through its own upper edge. Shadows
         // inside a tower follow the same wind as its scalloped outline.
@@ -11264,7 +11244,7 @@ vec4 cloudLayer(vec3 ray,vec3 p){
         through-=weight;
         color+=weight*mix(veil,.998,nearby)*vec4(c,1.);
     }
-    return mix(color,blanket,orbit);
+    return color;
 }
 `;var XA=`#version 300 es
 precision highp float;
